@@ -45,10 +45,13 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Load HG5382A config
+      - name: Load AN7581 base config
         working-directory: ${{ env.BUILD_ROOT }}/ponwrt
         run: |
-          cp configs/fiberhome_hg5382a.config .config
+          cp configs/an7581.config .config
+          # 确保目标设备 Profile 被选中
+          sed -i 's/^# CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5382a is not set/CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5382a=y/' .config
+          grep 'CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5382a=y' .config
 
       - name: Run diy-part1.sh (if exists)
         working-directory: ${{ env.BUILD_ROOT }}/ponwrt
