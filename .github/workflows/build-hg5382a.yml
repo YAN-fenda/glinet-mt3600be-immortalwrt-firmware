@@ -1,4 +1,4 @@
-name: Build PonWrt HG5382A (Default, No Argon/UPnP)
+name: Build PonWrt AN7581 (Minimal, No Argon/UPnP)
 
 on:
   workflow_dispatch:
@@ -7,69 +7,86 @@ on:
       - 'trigger/**'
 
 env:
-  SOURCE: pbs05/ponwrt
+  TZ: Asia/Shanghai
   REPO_URL: https://github.com/pbs05/ponwrt
   REPO_BRANCH: master
-  SOC: an7581
-  PROFILE: fiberhome_hg5382a
-  BUILD_SCOPE: firmware
-  TZ: Asia/Shanghai
+  BUILD_ROOT: /workdir/openwrt
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    env:
-      BUILD_ROOT: ${{ github.workspace }}/workdir
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
-      - name: Free disk space
-        uses: jlumbroso/free-disk-space@main
-        with:
-          tool-cache: true
-          android: true
-          dotnet: true
-          haskell: true
-          large-packages: true
-          swap-storage: true
+      # =========================================================
+      # 1. 磁盘释放 + Swap + 编译依赖（最小集合）
+      # =========================================================
+      - name: Prepare build environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          # 释放预装大件
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost /usr/lib/jvm 2>/dev/null || true
 
+          # 8G Swap（AN7581 工具链/内核编译需要）
+          sudo swapoff -a 2>/dev/null || true
+          sudo rm -f /swapfile
+          sudo fallocate -l 8G /swapfile
+          sudo chmod 600 /swapfile
+          sudo mkswap /swapfile && sudo swapon /swapfile
+
+          # 仅安装编译 AN7581 固件所必需的最小依赖集
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            build-essential clang llvm libssl-dev libelf-dev bc flex bison \
+            python3 python3-pip python3-pyelftools \
+            zstd xz-utils tar unzip gawk gettext \
+            rsync file wget curl git subversion \
+            libncurses-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libreadline-dev libtool libyaml-dev \
+            device-tree-compiler ecj fastjar gperf haveged intltool \
+            help2man ninja-build p7zip-full patch pkgconf \
+            squashfs-tools swig texinfo uglifyjs upx-ucl xmlto xxd zlib1g-dev
+
+          sudo timedatectl set-timezone "$TZ"
+
+          # 创建编译根目录并归属当前用户（避免 root 权限问题）
+          sudo mkdir -p /workdir
+          sudo chown "$USER":"$USER" /workdir
+
+          echo "磁盘:"; df -hT /workdir
+          echo "内存:"; free -h
+
+      # =========================================================
+      # 2. 克隆 PonWrt 源码
+      # =========================================================
       - name: Clone PonWrt source
         run: |
-          mkdir -p ${{ env.BUILD_ROOT }}
-          git clone --depth 1 -b ${{ env.REPO_BRANCH }} ${{ env.REPO_URL }} ${{ env.BUILD_ROOT }}/ponwrt
+          git clone --depth 1 -b "$REPO_BRANCH" "$REPO_URL" "$BUILD_ROOT"
+          echo "commit: $(cd "$BUILD_ROOT" && git rev-parse --short HEAD)"
 
-      - name: Update feeds
-        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+      # =========================================================
+      # 3. 更新并安装 Feeds（完整安装，避免 rust-package.mk 缺失）
+      # =========================================================
+      - name: Update & install feeds
+        working-directory: ${{ env.BUILD_ROOT }}
         run: |
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Load AN7581 base config
-        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+      # =========================================================
+      # 4. 以 an7581.config 为基座，并显式移除 Argon / UPnP
+      # =========================================================
+      - name: Load AN7581 config & remove Argon/UPnP
+        working-directory: ${{ env.BUILD_ROOT }}
         run: |
           cp configs/an7581.config .config
-          # 确保目标设备 Profile 被选中
-          sed -i 's/^# CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5382a is not set/CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5382a=y/' .config
-          grep 'CONFIG_TARGET_airoha_an7581_DEVICE_fiberhome_hg5382a=y' .config
 
-      - name: Run diy-part1.sh (if exists)
-        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
-        run: |
-          if [ -f diy-part1.sh ]; then
-            bash diy-part1.sh
-          fi
-
-      - name: Run diy-part2.sh (timezone / default settings)
-        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
-        run: |
-          if [ -f diy-part2.sh ]; then
-            bash diy-part2.sh
-          fi
-
-      - name: Remove Argon and UPnP packages
-        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
-        run: |
+          # 强制禁用 Argon 主题和 UPnP 相关包
           for pkg in \
             luci-theme-argon \
             luci-app-argon-config \
@@ -77,30 +94,67 @@ jobs:
             miniupnpd-nftables \
             miniupnpd-iptables
           do
-            if grep -q "^CONFIG_PACKAGE_${pkg}=y" .config; then
-              sed -i "s/^CONFIG_PACKAGE_${pkg}=y/# CONFIG_PACKAGE_${pkg} is not set/" .config
-              echo "Disabled: ${pkg}"
-            fi
+            sed -i "/^CONFIG_PACKAGE_${pkg}=/d" .config
+            sed -i "/^# CONFIG_PACKAGE_${pkg} is not set$/d" .config
+            echo "# CONFIG_PACKAGE_${pkg} is not set" >> .config
           done
 
-      - name: Defconfig
-        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
-        run: make defconfig
-
-      - name: Verify Argon/UPnP removed
-        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+      # =========================================================
+      # 5. defconfig 并验证移除结果
+      # =========================================================
+      - name: Defconfig & verify
+        working-directory: ${{ env.BUILD_ROOT }}
         run: |
-          echo "=== Argon / UPnP check ==="
-          grep -iE 'argon|upnp|miniupnpd' .config || true
-          echo "=== End ==="
+          make defconfig
 
+          echo "=== Argon / UPnP 状态检查 ==="
+          if grep -qE '^CONFIG_PACKAGE_(luci-theme-argon|luci-app-argon-config|luci-app-upnp|miniupnpd)=y' .config; then
+            echo "::error::Argon 或 UPnP 仍然被启用，移除失败"
+            grep -E '^CONFIG_PACKAGE_(luci-theme-argon|luci-app-argon-config|luci-app-upnp|miniupnpd)=y' .config
+            exit 1
+          fi
+          echo "✅ Argon / UPnP 已全部禁用"
+          grep -iE 'argon|upnp|miniupnpd' .config || echo "(无相关配置项)"
+
+      # =========================================================
+      # 6. 下载源码包
+      # =========================================================
+      - name: Download packages
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          for i in 1 2 3; do
+            echo "第 $i 次尝试: make download"
+            if make download -j8; then break; fi
+            sleep 5
+          done
+          find dl -size -1024c -type f -exec rm -f {} \; 2>/dev/null || true
+          echo "dl 文件数: $(ls -1 dl 2>/dev/null | wc -l)"
+
+      # =========================================================
+      # 7. 编译固件（按内存动态计算并发数）
+      # =========================================================
       - name: Compile firmware
-        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
-        run: make -j$(nproc)
+        working-directory: ${{ env.BUILD_ROOT }}
+        run: |
+          JOBS=$(awk -v p="$(nproc)" '/^MemAvailable:/{m=int($2/2097152)+1} END{print m<p?m:p}' /proc/meminfo)
+          JOBS=$(( JOBS < 1 ? 1 : JOBS ))
+          echo "开始编译 (${JOBS} 线程)"
+          if make -j"${JOBS}"; then
+            echo "编译成功"
+          elif make -j1; then
+            echo "单线程编译成功"
+          else
+            echo "编译失败"
+            exit 1
+          fi
+          df -hT /
 
+      # =========================================================
+      # 8. 上传固件产物
+      # =========================================================
       - name: Upload firmware
         uses: actions/upload-artifact@v4
         with:
-          name: ponwrt-hg5382a-default
-          path: ${{ env.BUILD_ROOT }}/ponwrt/bin/targets/airoha/an7581/
+          name: ponwrt-an7581-non-argon-upnp
+          path: ${{ env.BUILD_ROOT }}/bin/targets/airoha/an7581/
           if-no-files-found: error
