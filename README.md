@@ -1,1 +1,1 @@
-# glinet-mt3600be-immortalwrt-firmware
+router-firmware
