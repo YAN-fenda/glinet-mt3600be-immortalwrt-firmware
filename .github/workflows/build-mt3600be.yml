@@ -96,6 +96,43 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
+      - name: 注入自定义初始化脚本
+        working-directory: openwrt
+        run: |
+          mkdir -p files/etc/uci-defaults
+          cat > files/etc/uci-defaults/99-custom-init <<'SCRIPT'
+          #!/bin/sh
+          # 首次启动执行一次，执行成功后自动从 /etc/uci-defaults/ 删除
+
+          # ---- 1. 修改 uhttpd 监听端口 ----
+          # uhttpd 的 listen_http / listen_https 是 list 类型，必须先删旧值再 add_list
+          uci -q delete uhttpd.main.listen_http
+          uci -q delete uhttpd.main.listen_https
+          uci add_list uhttpd.main.listen_http='0.0.0.0:11820'
+          uci add_list uhttpd.main.listen_http='[::]:11820'
+          uci add_list uhttpd.main.listen_https='0.0.0.0:11821'
+          uci add_list uhttpd.main.listen_https='[::]:11821'
+          uci commit uhttpd
+
+          # ---- 2. 添加防火墙规则 ----
+          uci add firewall rule >/dev/null
+          uci set firewall.@rule[-1].name='YAN-MD'
+          uci set firewall.@rule[-1].src='wan'
+          uci set firewall.@rule[-1].target='ACCEPT'
+          uci set firewall.@rule[-1].dest_port='11820-11824'
+          uci set firewall.@rule[-1].enabled='1'
+          # 用户给的片段里没有 proto，默认匹配所有协议；如需只放行 TCP 可追加：
+          # uci set firewall.@rule[-1].proto='tcp'
+          uci commit firewall
+
+          # ---- 3. 立即生效（可选）----
+          /etc/init.d/uhttpd restart
+          /etc/init.d/firewall reload
+
+          exit 0
+          SCRIPT
+          chmod +x files/etc/uci-defaults/99-custom-init
+          
       - name: 生成 .config
         working-directory: openwrt
         run: |
