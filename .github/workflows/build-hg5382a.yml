@@ -7,7 +7,6 @@ on:
       - 'trigger/**'
 
 env:
-  BUILD_ROOT: /workdir
   SOURCE: pbs05/ponwrt
   REPO_URL: https://github.com/pbs05/ponwrt
   REPO_BRANCH: master
@@ -19,6 +18,8 @@ env:
 jobs:
   build:
     runs-on: ubuntu-latest
+    env:
+      BUILD_ROOT: ${{ github.workspace }}/workdir
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -35,6 +36,7 @@ jobs:
 
       - name: Clone PonWrt source
         run: |
+          mkdir -p ${{ env.BUILD_ROOT }}
           git clone --depth 1 -b ${{ env.REPO_BRANCH }} ${{ env.REPO_URL }} ${{ env.BUILD_ROOT }}/ponwrt
 
       - name: Update feeds
@@ -62,10 +64,6 @@ jobs:
             bash diy-part2.sh
           fi
 
-      # =========================================================
-      # 明确移除 Argon 主题与 UPnP 相关包
-      # 即使 diffconfig 中未提及，也强制禁用，避免被依赖重新拉回
-      # =========================================================
       - name: Remove Argon and UPnP packages
         working-directory: ${{ env.BUILD_ROOT }}/ponwrt
         run: |
