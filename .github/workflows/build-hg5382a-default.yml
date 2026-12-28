@@ -1,0 +1,105 @@
+name: Build PonWrt HG5382A (Default, No Argon/UPnP)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'trigger/**'
+
+env:
+  BUILD_ROOT: /workdir
+  SOURCE: pbs05/ponwrt
+  REPO_URL: https://github.com/pbs05/ponwrt
+  REPO_BRANCH: master
+  SOC: an7581
+  PROFILE: fiberhome_hg5382a
+  BUILD_SCOPE: firmware
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        uses: jlumbroso/free-disk-space@main
+        with:
+          tool-cache: true
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          swap-storage: true
+
+      - name: Clone PonWrt source
+        run: |
+          git clone --depth 1 -b ${{ env.REPO_BRANCH }} ${{ env.REPO_URL }} ${{ env.BUILD_ROOT }}/ponwrt
+
+      - name: Update feeds
+        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load HG5382A config
+        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+        run: |
+          cp configs/fiberhome_hg5382a.config .config
+
+      - name: Run diy-part1.sh (if exists)
+        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+        run: |
+          if [ -f diy-part1.sh ]; then
+            bash diy-part1.sh
+          fi
+
+      - name: Run diy-part2.sh (timezone / default settings)
+        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+        run: |
+          if [ -f diy-part2.sh ]; then
+            bash diy-part2.sh
+          fi
+
+      # =========================================================
+      # 明确移除 Argon 主题与 UPnP 相关包
+      # 即使 diffconfig 中未提及，也强制禁用，避免被依赖重新拉回
+      # =========================================================
+      - name: Remove Argon and UPnP packages
+        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+        run: |
+          for pkg in \
+            luci-theme-argon \
+            luci-app-argon-config \
+            luci-app-upnp \
+            miniupnpd-nftables \
+            miniupnpd-iptables
+          do
+            if grep -q "^CONFIG_PACKAGE_${pkg}=y" .config; then
+              sed -i "s/^CONFIG_PACKAGE_${pkg}=y/# CONFIG_PACKAGE_${pkg} is not set/" .config
+              echo "Disabled: ${pkg}"
+            fi
+          done
+
+      - name: Defconfig
+        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+        run: make defconfig
+
+      - name: Verify Argon/UPnP removed
+        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+        run: |
+          echo "=== Argon / UPnP check ==="
+          grep -iE 'argon|upnp|miniupnpd' .config || true
+          echo "=== End ==="
+
+      - name: Compile firmware
+        working-directory: ${{ env.BUILD_ROOT }}/ponwrt
+        run: make -j$(nproc)
+
+      - name: Upload firmware
+        uses: actions/upload-artifact@v4
+        with:
+          name: ponwrt-hg5382a-default
+          path: ${{ env.BUILD_ROOT }}/ponwrt/bin/targets/airoha/an7581/
+          if-no-files-found: error
