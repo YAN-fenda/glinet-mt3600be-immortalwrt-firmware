@@ -115,9 +115,25 @@ jobs:
           CONFIG_CCACHE=y
           CONF
           for p in $EXTRA; do echo "CONFIG_PACKAGE_$p=y" >> .config; done
+
+          # ---- 去掉 argon 相关主题/配置插件 ----
+          sed -i '/argon/d' .config
+          cat >> .config <<'CONF'
+          # CONFIG_PACKAGE_luci-theme-argon is not set
+          # CONFIG_PACKAGE_luci-app-argon-config is not set
+          # CONFIG_PACKAGE_luci-i18n-argon-config-zh-cn is not set
+          # CONFIG_PACKAGE_luci-i18n-argon-config-zh-tw is not set
+          # CONFIG_PACKAGE_luci-theme-argon-mod is not set
+          CONF
+          # 兜底确保至少保留一个可用主题，避免 LuCI 无主题
+          grep -q '^CONFIG_PACKAGE_luci-theme-bootstrap=y' .config || \
+            echo 'CONFIG_PACKAGE_luci-theme-bootstrap=y' >> .config
+
           make defconfig
           echo "---------- 关键配置 ----------"
           grep -E 'CONFIG_TARGET_DEVICE_|CONFIG_MTK_WIFI7_DOT11_EHT_BE|CONFIG_PACKAGE_kmod-mt798x-2p5g-phy|CONFIG_PACKAGE_mt798x-2p5g-phy-firmware' .config
+          echo "---------- 确认 argon 已关闭 ----------"
+          grep -i 'argon' .config || echo "no argon entries"
 
       - name: 缓存源码包 dl/
         uses: actions/cache@v6
