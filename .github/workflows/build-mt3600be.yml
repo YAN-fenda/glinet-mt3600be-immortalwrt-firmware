@@ -102,32 +102,67 @@ jobs:
           mkdir -p files/etc/uci-defaults
           cat > files/etc/uci-defaults/99-custom-init <<'SCRIPT'
           #!/bin/sh
-          # 首次启动执行一次，执行成功后自动从 /etc/uci-defaults/ 删除
 
-          # ---- 1. 修改 uhttpd 监听端口 ----
-          # uhttpd 的 listen_http / listen_https 是 list 类型，必须先删旧值再 add_list
+          # ---- 1. uhttpd 端口与强制 HTTPS ----
           uci -q delete uhttpd.main.listen_http
           uci -q delete uhttpd.main.listen_https
           uci add_list uhttpd.main.listen_http='0.0.0.0:11820'
           uci add_list uhttpd.main.listen_http='[::]:11820'
           uci add_list uhttpd.main.listen_https='0.0.0.0:11821'
           uci add_list uhttpd.main.listen_https='[::]:11821'
+          uci set uhttpd.main.redirect_https='1'
           uci commit uhttpd
 
-          # ---- 2. 添加防火墙规则 ----
+          # ---- 2. dropbear 配置 ----
+          uci -q delete dropbear.main.enable
+          uci -q delete dropbear.main.Interface
+          uci -q delete dropbear.main.RootPasswordAuth
+          uci set dropbear.main.Port='11822'
+          uci commit dropbear
+
+          # ---- 3. network LAN 配置 ----
+          uci -q delete network.lan.ipaddr
+          uci add_list network.lan.ipaddr='192.168.52.1/24'
+          uci set network.lan.multipath='off'
+          uci commit network
+
+          # ---- 4. system 配置 ----
+          uci -q delete system.ntp.enabled
+          uci -q delete system.ntp.enable_server
+          uci set system.@system[0].hostname='YAN-OP'
+          uci set system.@system[0].log_proto='udp'
+          uci set system.@system[0].conloglevel='4'
+          uci set system.@system[0].cronloglevel='7'
+          uci set system.@system[0].zram_comp_algo='lzo'
+          uci commit system
+
+          # ---- 5. wireless 无线配置 ----
+          uci set wireless.MT7993_1_1.htmode='EHT20'
+          uci set wireless.default_MT7993_1_1.ssid='YAN-RT_IoT'
+          uci set wireless.default_MT7993_1_1.encryption='sae-mixed'
+          uci set wireless.default_MT7993_1_1.key='03200320'
+
+          uci -q delete wireless.MT7993_1_2.noscan
+          uci set wireless.MT7993_1_2.channel='36'
+          uci set wireless.default_MT7993_1_2.ssid='YAN-OP'
+          uci set wireless.default_MT7993_1_2.encryption='sae'
+          uci set wireless.default_MT7993_1_2.key='123456789'
+          uci commit wireless
+
+          # ---- 6. 添加防火墙规则 ----
           uci add firewall rule >/dev/null
-          uci set firewall.@rule[-1].name='YAN-MD'
+          uci set firewall.@rule[-1].name='YAN-OP'
           uci set firewall.@rule[-1].src='wan'
           uci set firewall.@rule[-1].target='ACCEPT'
           uci set firewall.@rule[-1].dest_port='11820-11824'
           uci set firewall.@rule[-1].enabled='1'
-          # 用户给的片段里没有 proto，默认匹配所有协议；如需只放行 TCP 可追加：
-          # uci set firewall.@rule[-1].proto='tcp'
           uci commit firewall
 
-          # ---- 3. 立即生效（可选）----
+          # ---- 7. 立即生效（可选）----
           /etc/init.d/uhttpd restart
+          /etc/init.d/dropbear restart
           /etc/init.d/firewall reload
+          wifi reload
 
           exit 0
           SCRIPT
@@ -137,7 +172,6 @@ jobs:
         working-directory: openwrt
         run: |
           cp "$DEFCONFIG" .config
-          # 清掉可能把 DEVICE_PACKAGES 覆盖成空的条目（issue #101 的坑）
           sed -i '/^CONFIG_TARGET_DEVICE_PACKAGES_/d' .config
           cat >> .config <<CONF
           CONFIG_TARGET_mediatek=y
@@ -162,7 +196,6 @@ jobs:
           # CONFIG_PACKAGE_luci-i18n-argon-config-zh-tw is not set
           # CONFIG_PACKAGE_luci-theme-argon-mod is not set
           CONF
-          # 兜底确保至少保留一个可用主题，避免 LuCI 无主题
           grep -q '^CONFIG_PACKAGE_luci-theme-bootstrap=y' .config || \
             echo 'CONFIG_PACKAGE_luci-theme-bootstrap=y' >> .config
 
